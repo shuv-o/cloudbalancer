@@ -33,6 +33,8 @@ from apps.gateway.ocsp import has_ocsp_responder
 
 from apps.backends.models import Backend
 from apps.domains.models import Domain
+from apps.nodes import services as node_services
+from apps.nodes.bundle import build_bundle
 from apps.routing.models import ConfigDeployLog, RoutingRule
 from common.types import CachePurgeResult, NginxTestResult
 
@@ -632,6 +634,8 @@ def config_deploy(*, user=None) -> ConfigDeployLog:
     )
 
     backup_path = None
+    staged = None
+    bundle = None
     try:
         backup_path = config_backup()
         config_write(configs)
@@ -667,6 +671,20 @@ def config_deploy(*, user=None) -> ConfigDeployLog:
             config_restore(backup_path)
             return _fail(log, test.output)
 
+        # Other gateway nodes, if any: stage and test on every one before
+        # anything reloads anywhere. See apps/nodes/services.py for the rules.
+        nodes = node_services.enabled_nodes()
+        if nodes:
+            bundle = build_bundle(configs)
+            log.bundle_digest = bundle.digest
+            log.save(update_fields=["bundle_digest"])
+            staged = node_services.stage_on_nodes(deploy=log, nodes=nodes, bundle=bundle)
+            if staged.refused:
+                node_services.rollback_on_nodes(deploy=log, nodes=staged.ok, bundle=bundle)
+                config_restore(backup_path)
+                return _fail(log, "Rejected by another gateway node; nothing was "
+                             "activated anywhere.\n\n" + staged.refusal_message("refused it"))
+
         reload_result = nginx_reload()
         if not reload_result.success:
             # Only roll back when the reload was actually refused. If Nginx
@@ -676,11 +694,34 @@ def config_deploy(*, user=None) -> ConfigDeployLog:
             if reload_result.reachable:
                 config_restore(backup_path)
                 nginx_reload()
+            if staged is not None:
+                node_services.rollback_on_nodes(deploy=log, nodes=staged.ok, bundle=bundle)
             return _fail(log, f"Reload failed: {reload_result.output}")
 
+        warnings = []
+        if staged is not None:
+            committed = node_services.commit_on_nodes(deploy=log, nodes=staged.ok, bundle=bundle)
+            if committed.refused:
+                # Tested everywhere, then a reload was refused somewhere. Every
+                # node goes back, so no two nodes serve different configs.
+                node_services.rollback_on_nodes(deploy=log, nodes=committed.ok, bundle=bundle)
+                config_restore(backup_path)
+                nginx_reload()
+                return _fail(log, "A gateway node refused to reload; every node was "
+                             "rolled back.\n\n" + committed.refusal_message("refused to reload"))
+            skipped = staged.unreachable + committed.unreachable
+            if skipped:
+                warnings.append(
+                    "Deployed, but these gateway nodes could not be reached and are "
+                    "still serving their previous configuration. They are updated "
+                    "automatically when they answer again:\n" + "\n".join(
+                        f"  {node.name}: {output}" for node, output in skipped)
+                )
+
         log.status = ConfigDeployLog.Status.DEPLOYED
+        log.error_output = "\n\n".join(warnings)[:8000]
         log.completed_at = timezone.now()
-        log.save(update_fields=["status", "completed_at"])
+        log.save(update_fields=["status", "error_output", "completed_at"])
         logger.info("Deploy #%s succeeded", log.pk)
         return log
 
@@ -694,6 +735,11 @@ def config_deploy(*, user=None) -> ConfigDeployLog:
                 config_restore(backup_path)
             except Exception:
                 logger.exception("Deploy #%s could not restore its backup", log.pk)
+        if staged is not None:
+            try:
+                node_services.rollback_on_nodes(deploy=log, nodes=staged.ok, bundle=bundle)
+            except Exception:
+                logger.exception("Deploy #%s could not roll back other nodes", log.pk)
         return _fail(log, str(exc))
 
 

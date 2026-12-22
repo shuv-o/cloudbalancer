@@ -213,6 +213,66 @@ only; losing it costs you charts, not configuration.
 To restore, load the dump and run `make deploy`: the config is rendered from the
 database, so nothing else needs restoring.
 
+## Adding a gateway node (B, C)
+
+Other gateways serve the same sites from the configuration this machine
+renders. Every deploy is staged and `nginx -t`-tested on **every** node before
+any of them reloads: one node refusing it stops it everywhere, so no two
+nodes can end up serving different things. A node that is switched off is
+skipped, flagged in the panel and alerted on, and brought up to date
+automatically when it answers again.
+
+What a node needs: Ubuntu 24.04, a NIC on the private network shared with
+node A, and (for failover, in a later step) a NIC on `103.159.2.128/25`.
+
+On the new node:
+
+```sh
+git clone https://github.com/shuv-o/cloudbalancer.git /opt/cloudbalancer
+cd /opt/cloudbalancer
+sudo ./deploy/provision-ubuntu.sh
+sudo ./deploy/node/provision-node.sh --private-ip 10.10.0.12 \
+     --peers 10.10.0.11,10.10.0.13
+```
+
+It prints a name, address, port and certificate fingerprint. In the panel,
+**Nodes → Register a node**, enter them. The panel shows a secret **once**:
+put it in `deploy/node/.env` as `AGENT_SECRET=...`, then on the node:
+
+```sh
+cd /opt/cloudbalancer/deploy/node
+docker compose --env-file .env up -d --build
+```
+
+Press **Check** on the node in the panel. It should say "not contacted yet"
+and turn **in sync** within 30 seconds, when the poll sends it the current
+configuration. Nothing else needs to happen on node A.
+
+How it is protected: the agent listens on the private address only (it
+refuses `0.0.0.0`), over TLS whose certificate the panel pins by fingerprint,
+and refuses any request not signed with the node's secret or older than a
+minute. It can write files only under the config and certificate directories
+and can ask Nginx for exactly two things, a test and a reload.
+
+Until failover and the panel proxy are in place, a node serves sites only:
+the control panel and certificate issuance still need node A.
+
+### A node is "behind" or "unreachable"
+
+- **unreachable**: from node A, `curl -k https://10.10.0.12:8443/v1/status`
+  should answer `{"error": "unauthorized"}` — that proves the network path
+  and the agent. No answer: the agent container, the firewall, or the address.
+- **"refused the signature"**: the secret in the node's `.env` is not the one
+  the panel has (rotate it and paste again), or the two clocks differ by more
+  than a minute (`timedatectl` on both).
+- **"does not match the pinned"**: the node's certificate changed
+  (`deploy/node/tls` was deleted, or it is a different machine). Re-register
+  it with the new fingerprint.
+- **refused**: open the deploy in **Deploys**; each node's `nginx -t` output is
+  shown. A file the configuration needs that exists on A but not in the
+  bundle is the usual cause — anything outside `/etc/letsencrypt`,
+  `/etc/nginx/ssl` and `/etc/nginx/client-ca` must be part of the image.
+
 ## Upgrading
 
 ```bash

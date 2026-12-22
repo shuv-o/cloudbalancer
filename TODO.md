@@ -39,22 +39,27 @@ README lists this as a known trade-off; this is the plan to close it.
 - [ ] Is VRRP (IP protocol 112) / multicast allowed between the two hosts, or
       do we need unicast peers?
 
-### Phase 1 — Multi-server config sync (the prerequisite)
+### Phase 1 — Multi-server config sync (the prerequisite) — done 2026-12-22
+
+Agent in `gateway/agent/`, panel side in `management/apps/nodes/`, node
+package in `deploy/node/`, runbook in DEPLOY.md → "Adding a gateway node".
+Design answers: 3 nodes on one private VLAN, `103.159.2.144` floats between
+them, Knot DNS authoritative (see Later).
 
 The control plane only reloads Nginx on its own machine, through a shared
 volume. Everything below depends on fixing that.
 
-- [ ] Register gateway nodes in the panel (name, address, role, last seen).
-- [ ] Node agent on each gateway: receives a rendered config bundle, runs
+- [x] Register gateway nodes in the panel (name, address, role, last seen).
+- [x] Node agent on each gateway: receives a rendered config bundle, runs
       `nginx -t`, reloads, reports back. Authenticated (mTLS or signed bundles)
       over the private network only.
-- [ ] Deploy pushes to **all** nodes; a deploy succeeds only if every node
+- [x] Deploy pushes to **all** nodes; a deploy succeeds only if every node
       passes `nginx -t`, and rolls back everywhere if any fails.
-- [ ] Panel shows per-node config version; alert when nodes disagree.
+- [x] Panel shows per-node config version; alert when nodes disagree.
 
 ### Phase 2 — Certificates on every node
 
-- [ ] Push certificates and keys to all nodes with each deploy/renewal.
+- [x] Push certificates and keys to all nodes with each deploy/renewal.
 - [ ] ACME HTTP-01: forward `/.well-known/acme-challenge/` from B to A, so
       issuance and renewal work whichever node holds the IP.
 - [ ] Panel domain (`cloudbalancer.bdren.xyz`) served from B proxies `/api/`

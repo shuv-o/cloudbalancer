@@ -101,6 +101,7 @@ class ConfigDeployLogOutputSerializer(serializers.ModelSerializer):
         source="deployed_by.username", read_only=True, default=None
     )
     duration_ms = serializers.SerializerMethodField()
+    node_results = serializers.SerializerMethodField()
 
     class Meta:
         model = ConfigDeployLog
@@ -108,7 +109,12 @@ class ConfigDeployLogOutputSerializer(serializers.ModelSerializer):
             "id", "status", "status_label", "error_output",
             "deployed_by", "deployed_by_username",
             "created_at", "completed_at", "duration_ms",
+            "bundle_digest", "node_results",
         ]
+
+    def get_node_results(self, obj) -> list[dict]:
+        from apps.nodes.serializers import NodeDeployResultSerializer
+        return NodeDeployResultSerializer(obj.node_results.all(), many=True).data
 
     def get_duration_ms(self, obj) -> float | None:
         if obj.completed_at is None:

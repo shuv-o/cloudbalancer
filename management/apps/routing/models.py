@@ -289,6 +289,10 @@ class ConfigDeployLog(models.Model):
     config_snapshot = models.TextField(
         help_text="Full rendered Nginx config at time of deploy",
     )
+    # Digest of what was sent to the other gateway nodes (config plus the
+    # certificates it names). Blank on a single-node installation. A node is
+    # in sync when its active digest equals the latest deployed one.
+    bundle_digest = models.CharField(max_length=64, blank=True, default="")
     error_output = models.TextField(
         blank=True,
         default="",

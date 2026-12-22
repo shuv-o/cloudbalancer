@@ -121,6 +121,7 @@ INSTALLED_APPS = [
     "apps.backups",
     "apps.alerts",
     "apps.analytics",
+    "apps.nodes",
 ]
 
 # =============================================================================
@@ -217,6 +218,12 @@ CELERY_WORKER_MAX_TASKS_PER_CHILD = 200
 # daily because a CA will not issue faster than that anyway and the renewal
 # window is measured in weeks.
 CELERY_BEAT_SCHEDULE = {
+    # Status of every other gateway node, and resend to any that fell behind
+    # (powered off during a deploy, restarted, re-provisioned).
+    "poll-gateway-nodes": {
+        "task": "nodes.poll",
+        "schedule": float(os.environ.get("NODE_POLL_INTERVAL", 30)),
+    },
     "health-check-all-backends": {
         "task": "gateway.health_check_all",
         "schedule": float(os.environ.get("HEALTH_CHECK_INTERVAL", 15)),
@@ -526,6 +533,23 @@ NGINX_CACHE_DIR = os.environ.get("NGINX_CACHE_DIR", "/var/cache/nginx")
 # Every reload starts workers with empty upstream keepalive pools, so a burst
 # of reloads is a burst of TCP handshakes on the backend hop.
 GATEWAY_DEPLOY_DEBOUNCE_SECONDS = int(os.environ.get("GATEWAY_DEPLOY_DEBOUNCE", 3))
+
+# -----------------------------------------------------------------------------
+# Other gateway nodes (apps/nodes, gateway/agent)
+#
+# Paths below are as Nginx sees them on every node; the agent mounts the same
+# volumes at the same places. Only files under NODE_BUNDLE_ROOTS are shipped:
+# anything else a directive names must be part of the gateway image.
+# -----------------------------------------------------------------------------
+NODE_CONF_DIR = os.environ.get("NODE_CONF_DIR", "/etc/nginx/conf.d")
+NODE_BUNDLE_ROOTS = [
+    p for p in os.environ.get(
+        "NODE_BUNDLE_ROOTS", "/etc/letsencrypt:/etc/nginx/ssl:/etc/nginx/client-ca"
+    ).split(":") if p
+]
+# A stage includes `nginx -t` on the node, which the watcher allows 30s.
+NODE_AGENT_TIMEOUT = float(os.environ.get("NODE_AGENT_TIMEOUT", 45))
+NODE_POLL_INTERVAL = float(os.environ.get("NODE_POLL_INTERVAL", 30))
 
 # =============================================================================
 # Observability sources

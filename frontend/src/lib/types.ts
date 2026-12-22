@@ -184,6 +184,15 @@ export interface DeployLog {
   completed_at: string | null;
   duration_ms: number | null;
   config_snapshot?: string;
+  /** Per gateway node; empty on a single-node installation. */
+  node_results?: NodeDeployResult[];
+}
+
+export interface NodeDeployResult {
+  node_name: string;
+  status: "staged" | "refused" | "unreachable" | "committed" | "commit_failed" | "rolled_back";
+  status_label: string;
+  output: string;
 }
 
 export interface CacheStats {

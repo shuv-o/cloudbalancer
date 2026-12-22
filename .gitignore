@@ -34,3 +34,6 @@ benchmarks/results/*
 .vscode/
 tsconfig.tsbuildinfo
 management/.lockenv/
+
+# Gateway node agent: its TLS private key, made by provision-node.sh
+deploy/node/tls/

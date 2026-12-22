@@ -52,7 +52,8 @@ def header_route_list(*, rule_id: int) -> QuerySet[HeaderRoute]:
 
 def deploy_log_list(*, limit: int = 20) -> QuerySet[ConfigDeployLog]:
     """List recent config deploy logs."""
-    return ConfigDeployLog.objects.select_related("deployed_by")[:limit]
+    return (ConfigDeployLog.objects.select_related("deployed_by")
+            .prefetch_related("node_results")[:limit])
 
 
 def deploy_log_get(*, log_id: int) -> ConfigDeployLog:

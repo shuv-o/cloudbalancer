@@ -15,6 +15,7 @@ import { Deploys } from "./pages/Deploys";
 import { Security } from "./pages/Security";
 import { Account, ForcePasswordChange } from "./pages/Account";
 import { Backups } from "./pages/Backups";
+import { Nodes } from "./pages/Nodes";
 import { Alerts } from "./pages/Alerts";
 import { Traffic } from "./pages/Traffic";
 import { SessionProvider } from "./lib/session";
@@ -49,6 +50,7 @@ const NAV = [
   { to: "/traffic", label: "Traffic" },
   { to: "/alerts", label: "Alerts" },
   { to: "/backups", label: "Backups", adminOnly: true },
+  { to: "/nodes", label: "Nodes", adminOnly: true },
   { to: "/security", label: "Security", adminOnly: true },
   { to: "/account", label: "Your account" },
 ] as const;
@@ -166,6 +168,7 @@ function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }) {
           <Route path="/traffic" element={<Traffic />} />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/backups" element={<Backups />} />
+          <Route path="/nodes" element={<Nodes />} />
           <Route path="/security" element={<Security user={user} />} />
           <Route path="/account" element={<Account user={user} />} />
           <Route path="*" element={<Navigate to="/" replace />} />

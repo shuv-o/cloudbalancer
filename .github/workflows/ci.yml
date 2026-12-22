@@ -381,6 +381,28 @@ jobs:
           # freed. It looks correct from the outside until the disk fills.
           sh gateway/nginx/test-rotation.sh
 
+      - name: Node agent does what it claims
+        run: |
+          # Standard library only, so no install step: if this needs one, the
+          # agent has grown a dependency it must not have.
+          python3 -m unittest discover -s gateway/agent -p "test_*.py" -v
+
+      - name: Node agent image starts, as a normal user, and refuses a public bind
+        run: |
+          docker build -q -t cloudbalancer-agent:ci gateway/agent
+          docker run --rm --entrypoint sh cloudbalancer-agent:ci -c \
+            'test "$(id -u)" = 10001 && for d in /var/run/cloudbalancer /etc/letsencrypt /etc/nginx/ssl /etc/nginx/client-ca /var/lib/cloudbalancer-agent; do test "$(stat -c %u "$d")" = 10001 || { echo "$d not owned by 10001"; exit 1; }; done'
+          set +e
+          docker run --rm -e AGENT_SECRET="$(printf 'x%.0s' $(seq 40))" \
+            -e AGENT_BIND=0.0.0.0:8443 cloudbalancer-agent:ci
+          code=$?
+          set -e
+          if [ "$code" != 2 ]; then
+            echo "::error::the agent started on a wildcard address (exit $code)"
+            exit 1
+          fi
+          echo "Agent image is non-root, owns its mount points, and refuses 0.0.0.0."
+
       - name: The watcher is valid shell under the image's own interpreter
         run: |
           docker run --rm -v "$PWD/gateway/nginx:/src:ro" cloudbalancer-nginx:ci \
@@ -762,6 +784,8 @@ jobs:
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.bench.yml config --quiet
           rm .env
+          # The secret is the one value the example cannot hold.
+          (cd deploy/node && AGENT_SECRET=ci docker compose --env-file .env.example config --quiet)
           echo "Compose files are valid using .env.example alone."
 
       - name: No service command contains a newline
@@ -824,7 +848,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           # SC1091: sourced files are resolved at runtime, not here.
-          shellcheck -e SC1091 benchmarks/*.sh deploy/*.sh \
+          shellcheck -e SC1091 benchmarks/*.sh deploy/*.sh deploy/node/*.sh \
             gateway/nginx/*.sh gateway/nginx/docker-entrypoint.d/*.sh
 
       - name: Fail if generated config is tracked

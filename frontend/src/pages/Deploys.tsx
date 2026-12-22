@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import { useAction, useResource } from "../lib/hooks";
 import { useCan } from "../lib/session";
-import { DeployLog, GatewayStatus } from "../lib/types";
+import { DeployLog, GatewayStatus, NodeDeployResult } from "../lib/types";
 import { dateTime, relativeTime } from "../lib/format";
 import { Empty, Modal, Notice, Panel, Row, Tag, useToast } from "../components/ui";
 
@@ -123,9 +123,10 @@ export function Deploys() {
                   </div>
                 </div>
 
-                <div>
+                <div style={{ display: "flex", gap: 6 }}>
                   {log.status === "deployed" && <Tag tone="hit">live</Tag>}
                   {log.status === "failed" && <Tag tone="down">not applied</Tag>}
+                  {nodeSummary(log)}
                 </div>
 
                 <div className="row__num" style={{ fontSize: "0.78rem", color: "var(--text-faint)" }}>
@@ -156,10 +157,33 @@ export function Deploys() {
             </button>
           }
         >
+          {!!detail.node_results?.length && (
+            <div className="rows" style={{ marginBottom: 12 }}>
+              <Row state="healthy" columns="minmax(0,1fr) auto">
+                <div className="row__primary">this machine</div>
+                <Tag tone={detail.status === "deployed" ? "hit" : "down"}>
+                  {detail.status === "deployed" ? "Serving" : "Rolled back"}
+                </Tag>
+              </Row>
+              {detail.node_results.map((r) => (
+                <Row key={r.node_name} state={NODE_STATE[r.status]} columns="minmax(0,1fr) auto">
+                  <div>
+                    <div className="row__primary">{r.node_name}</div>
+                    {r.output && r.status !== "committed" && (
+                      <div className="row__secondary mono">{r.output.slice(0, 200)}</div>
+                    )}
+                  </div>
+                  <Tag tone={NODE_TONE[r.status]}>{r.status_label}</Tag>
+                </Row>
+              ))}
+            </div>
+          )}
           {detail.error_output && (
-            <Notice tone="error">
+            <Notice tone={detail.status === "deployed" ? "warn" : "error"}>
               <span>
-                <strong>Why it was rejected:</strong>
+                <strong>
+                  {detail.status === "deployed" ? "Applied, with a warning:" : "Why it was rejected:"}
+                </strong>
                 <pre
                   className="mono"
                   style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: "0.76rem" }}
@@ -200,5 +224,38 @@ export function Deploys() {
         </Modal>
       )}
     </>
+  );
+}
+
+type NodeStatus = NodeDeployResult["status"];
+
+const NODE_TONE: Record<NodeStatus, "hit" | "warn" | "down" | "neutral"> = {
+  committed: "hit",
+  staged: "neutral",
+  rolled_back: "neutral",
+  unreachable: "warn",
+  refused: "down",
+  commit_failed: "down",
+};
+
+const NODE_STATE: Record<NodeStatus, "healthy" | "degraded" | "down" | "idle"> = {
+  committed: "healthy",
+  staged: "idle",
+  rolled_back: "idle",
+  unreachable: "degraded",
+  refused: "down",
+  commit_failed: "down",
+};
+
+/** "+2 nodes" when every node took it; otherwise how many did not. */
+function nodeSummary(log: DeployLog) {
+  const results = log.node_results ?? [];
+  if (!results.length) return null;
+  const behind = results.filter((r) => r.status !== "committed").length;
+  if (log.status !== "deployed") return null;
+  return behind ? (
+    <Tag tone="warn">{`${behind} node${behind === 1 ? "" : "s"} behind`}</Tag>
+  ) : (
+    <Tag tone="signal">{`+${results.length} node${results.length === 1 ? "" : "s"}`}</Tag>
   );
 }

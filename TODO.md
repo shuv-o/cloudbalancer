@@ -60,10 +60,15 @@ volume. Everything below depends on fixing that.
 ### Phase 2 — Certificates on every node
 
 - [x] Push certificates and keys to all nodes with each deploy/renewal.
-- [ ] ACME HTTP-01: forward `/.well-known/acme-challenge/` from B to A, so
+- [x] ACME HTTP-01: forward `/.well-known/acme-challenge/` from B to A, so
       issuance and renewal work whichever node holds the IP.
-- [ ] Panel domain (`cloudbalancer.bdren.xyz`) served from B proxies `/api/`
-      to Django on A over the private network.
+      (`_acme_peer.j2`, `03-peers.conf.j2`; on when `NODE_PRIMARY_ADDRESS` is set.)
+- [x] Panel domain (`cloudbalancer.bdren.xyz`) served from B proxies `/api/`
+      to Django on A over the private network. (B serves the panel files
+      itself; `django` there is a TCP relay to A's peer listener.)
+- [ ] Known gap: a hostname with no active domain is answered by
+      `default.conf`'s catch-all, which does not forward. Issuing a
+      certificate before its domain exists only works while .144 is on A.
 
 ### Phase 3 — keepalived
 

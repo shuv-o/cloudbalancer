@@ -15,6 +15,7 @@ A configuration that fails `nginx -t` is restored from the backup before Nginx
 ever sees it, so a bad rule in the control panel cannot take the gateway down.
 """
 import hashlib
+import ipaddress
 import logging
 import shutil
 import subprocess
@@ -58,6 +59,7 @@ _jinja_env.filters["nginx_comment"] = nginx_comment
 # operator can drop in a hand-written block without it being deleted.
 MANAGED_FILES = (
     "00-maps.conf",
+    "03-peers.conf",
     "05-panel.conf",
     "10-upstreams.conf",
     "20-servers.conf",
@@ -244,6 +246,54 @@ def _blocked_addresses() -> list[dict]:
     ]
 
 
+class PeerConfigError(ValueError):
+    """NODE_PRIMARY_ADDRESS is set to something that is not an address."""
+
+
+def _peer_context() -> dict | None:
+    """
+    How nodes reach A, or None on a single-node install.
+
+    The same config is pushed to every node, so this cannot say "am I A". It
+    does not need to: every node, A included, forwards a challenge it has no
+    file for to A's peer listener, which answers from A's webroot only and
+    never forwards again. On A that is one extra local hop on a miss; on B
+    and C it is the only way to see a token certbot wrote on A.
+    """
+    raw = settings.NODE_PRIMARY_ADDRESS
+    if not raw:
+        return None
+    try:
+        primary = ipaddress.ip_address(raw)
+    except ValueError as exc:
+        raise PeerConfigError(
+            f"NODE_PRIMARY_ADDRESS is {raw!r}, which is not an IP address. "
+            "Set it to node A's private address, or leave it empty."
+        ) from exc
+    if not primary.is_private:
+        raise PeerConfigError(
+            f"NODE_PRIMARY_ADDRESS {raw} is public. The peer listener trusts "
+            "forwarded headers, so it must only be reachable on the private network."
+        )
+
+    from apps.nodes.models import GatewayNode
+
+    port = int(settings.NODE_PEER_PORT)
+    host = f"[{primary}]" if primary.version == 6 else str(primary)
+    peers = sorted(
+        {str(primary)} | set(GatewayNode.objects.values_list("address", flat=True))
+    )
+    return {"origin": f"{host}:{port}", "port": port, "allow": peers}
+
+
+def render_peers(*, peer: dict | None) -> str:
+    """A's private listener for the other nodes; empty on a single node."""
+    return _jinja_env.get_template("03-peers.conf.j2").render(
+        peer=peer,
+        acme_webroot=settings.ACME_WEBROOT_DIR,
+    )
+
+
 def render_maps(*, rules_by_domain: dict[int, list[dict]], domains: dict[int, Domain]) -> str:
     """Render the shared http-context file: maps, limits and the blocklist."""
     rate_limited, header_routed = [], []
@@ -267,7 +317,7 @@ def render_maps(*, rules_by_domain: dict[int, list[dict]], domains: dict[int, Do
     )
 
 
-def render_panel() -> str:
+def render_panel(*, peer: dict | None = None) -> str:
     """
     Render the control panel's own server block.
 
@@ -325,6 +375,7 @@ def render_panel() -> str:
     return _jinja_env.get_template("05-panel.conf.j2").render(
         panel=context,
         acme_webroot=settings.ACME_WEBROOT_DIR,
+        peer=peer,
     )
 
 
@@ -350,7 +401,10 @@ def render_upstreams() -> str:
     return _jinja_env.get_template("10-upstreams.conf.j2").render(backends=backends)
 
 
-def render_servers(*, rules_by_domain: dict[int, list[dict]], domains: dict[int, Domain]) -> str:
+def render_servers(
+    *, rules_by_domain: dict[int, list[dict]], domains: dict[int, Domain],
+    peer: dict | None = None,
+) -> str:
     """Render one server block per active domain, plus a TLS block if certified."""
     from apps.security.models import PanelAccessPolicy
 
@@ -412,6 +466,7 @@ def render_servers(*, rules_by_domain: dict[int, list[dict]], domains: dict[int,
     return _jinja_env.get_template("20-servers.conf.j2").render(
         domains=domain_contexts,
         acme_webroot=settings.ACME_WEBROOT_DIR,
+        peer=peer,
         protection=_protection_context(),
         blocked_addresses=_blocked_addresses(),
     )
@@ -424,12 +479,16 @@ def config_render() -> dict[str, str]:
         for d in Domain.objects.filter(is_active=True).select_related("certificate")
     }
     rules_by_domain = _active_rules_by_domain()
+    peer = _peer_context()
 
     return {
         "00-maps.conf": render_maps(rules_by_domain=rules_by_domain, domains=domains),
-        "05-panel.conf": render_panel(),
+        "03-peers.conf": render_peers(peer=peer),
+        "05-panel.conf": render_panel(peer=peer),
         "10-upstreams.conf": render_upstreams(),
-        "20-servers.conf": render_servers(rules_by_domain=rules_by_domain, domains=domains),
+        "20-servers.conf": render_servers(
+            rules_by_domain=rules_by_domain, domains=domains, peer=peer,
+        ),
     }
 
 

@@ -551,6 +551,14 @@ NODE_BUNDLE_ROOTS = [
 NODE_AGENT_TIMEOUT = float(os.environ.get("NODE_AGENT_TIMEOUT", 45))
 NODE_POLL_INTERVAL = float(os.environ.get("NODE_POLL_INTERVAL", 30))
 
+# Node A's private address. Set it once other nodes exist: every node then
+# forwards ACME challenges it cannot answer to A, and the panel's API on B/C
+# reaches Django on A, both through the peer listener A publishes on
+# NODE_PEER_PORT (PEER_BIND in docker-compose.yml). Empty keeps the
+# single-node config exactly as it was.
+NODE_PRIMARY_ADDRESS = os.environ.get("NODE_PRIMARY_ADDRESS", "").strip()
+NODE_PEER_PORT = int(os.environ.get("NODE_PEER_PORT", 8082))
+
 # =============================================================================
 # Observability sources
 # =============================================================================

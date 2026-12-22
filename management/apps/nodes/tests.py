@@ -310,6 +310,132 @@ class NodeApiTests(TestCase):
         self.assertIn("address", response.data)
 
 
+class PeerListenerTests(TestCase):
+    """
+    With NODE_PRIMARY_ADDRESS set, every node forwards ACME misses to A and A
+    publishes a peer listener that admits registered nodes only.
+    """
+
+    def setUp(self):
+        backend = backend_create(name="web")
+        instance_add(backend=backend, address="10.20.0.5", port=80)
+        self.plain = domain_create(name="plain.example.com")
+        rule_create(domain_id=self.plain.id, backend_id=backend.id, match_value="/")
+        self.passthrough = domain_create(name="own-certs.example.com")
+        rule_create(domain_id=self.passthrough.id, backend_id=backend.id, match_value="/")
+        self.passthrough.acme_challenge_passthrough = True
+        self.passthrough.save()
+
+    def _server(self, config: str, name: str) -> str:
+        start = config.index(f"server_name {name};")
+        end = config.find("server_name ", start + 1)
+        return config[start:end if end != -1 else None]
+
+    def test_every_rendered_file_is_backed_up_and_restored(self):
+        """A file missing from MANAGED_FILES survives a rollback it should not."""
+        from apps.gateway.services import MANAGED_FILES, config_render
+        self.assertEqual(set(config_render()), set(MANAGED_FILES))
+
+    def test_single_node_config_is_unchanged(self):
+        from apps.gateway.services import config_render
+        config = config_render()
+        self.assertNotIn("server {", config["03-peers.conf"])
+        self.assertNotIn("@acme_peer", config["20-servers.conf"])
+        self.assertIn("try_files $uri =404;", self._server(config["20-servers.conf"],
+                                                           "plain.example.com"))
+
+    @override_settings(NODE_PRIMARY_ADDRESS="10.10.0.11")
+    def test_challenges_fall_back_to_node_a(self):
+        from apps.gateway.services import config_render
+        node_create(name="gateway-b", address="10.10.0.12", port=8443,
+                    tls_fingerprint="ab" * 32)
+        config = config_render()
+
+        plain = self._server(config["20-servers.conf"], "plain.example.com")
+        self.assertIn("try_files $uri @acme_peer;", plain)
+        self.assertIn("proxy_pass http://10.10.0.11:8082;", plain)
+        # A plain domain answers with whatever A says; nothing else to ask.
+        self.assertNotIn("error_page 404 502 503 504", plain)
+
+        own = self._server(config["20-servers.conf"], "own-certs.example.com")
+        self.assertIn("try_files $uri @acme_peer;", own)
+        self.assertIn("error_page 404 502 503 504 = @acme_backend;", own)
+
+        peers = config["03-peers.conf"]
+        self.assertIn("listen 8082;", peers)
+        self.assertIn("allow 10.10.0.11;", peers)
+        self.assertIn("allow 10.10.0.12;", peers)
+        self.assertIn("deny  all;", peers)
+        # The peer listener answers from A's webroot and never forwards again,
+        # which is what stops a miss looping between nodes.
+        acme_block = peers[peers.index("acme-challenge"):peers.index("location ~")]
+        self.assertIn("try_files $uri =404;", acme_block)
+        self.assertNotIn("proxy_pass", acme_block)
+
+    @override_settings(NODE_PRIMARY_ADDRESS="10.10.0.11")
+    def test_peer_listener_does_not_rewrite_forwarded_headers(self):
+        """B's panel already overwrote X-Forwarded-For; A must keep it."""
+        from apps.gateway.services import config_render
+        peers = config_render()["03-peers.conf"]
+        self.assertNotIn("X-Forwarded-For", peers)
+        self.assertNotIn("/metrics", peers)
+
+    def test_bad_primary_address_fails_the_render(self):
+        from apps.gateway.services import PeerConfigError, config_render
+        for value in ("gateway-a", "103.159.2.144"):
+            with self.subTest(value=value), override_settings(NODE_PRIMARY_ADDRESS=value):
+                with self.assertRaises(PeerConfigError):
+                    config_render()
+
+    @override_settings(NODE_PRIMARY_ADDRESS="10.10.0.11")
+    def test_published_panel_forwards_challenges_too(self):
+        from apps.certificates.services import certificate_generate_self_signed
+        from apps.gateway.services import config_render
+        from apps.security.models import PanelAccessPolicy
+        from apps.security.services import policy_update
+
+        panel = domain_create(name="control.example.com")
+        certificate_generate_self_signed(domain=panel)
+        policy_update(policy=PanelAccessPolicy.load(),
+                      data={"panel_domain": "control.example.com", "is_published": True})
+        self.assertIn("try_files $uri @acme_peer;", config_render()["05-panel.conf"])
+
+
+class PeerChangeRedeployTests(TestCase):
+    """A's allow list is part of the config, so the node set changing redeploys."""
+
+    def setUp(self):
+        from apps.security.testing import make_operator, sign_in
+        self.api = APIClient()
+        sign_in(self.api, user=make_operator(username="admin"))
+
+    def _register(self):
+        return self.api.post("/api/v1/nodes/", {
+            "name": "gateway-b", "address": "10.10.0.12",
+            "tls_fingerprint": "ab" * 32}, format="json")
+
+    def test_no_redeploy_on_a_single_node_install(self):
+        with mock.patch("apps.gateway.tasks.request_config_deploy") as deploy:
+            self.assertEqual(self._register().status_code, 201)
+        deploy.assert_not_called()
+
+    @override_settings(NODE_PRIMARY_ADDRESS="10.10.0.11")
+    def test_register_readdress_and_remove_redeploy(self):
+        with mock.patch("apps.gateway.tasks.request_config_deploy") as deploy:
+            node_id = self._register().data["id"]
+            self.assertEqual(deploy.call_count, 1)
+
+            self.api.patch(f"/api/v1/nodes/{node_id}/", {"is_enabled": False}, format="json")
+            self.assertEqual(deploy.call_count, 1)
+
+            self.api.patch(f"/api/v1/nodes/{node_id}/", {"address": "10.10.0.22"},
+                           format="json")
+            self.assertEqual(deploy.call_count, 2)
+
+            self.api.delete(f"/api/v1/nodes/{node_id}/")
+            self.assertEqual(deploy.call_count, 3)
+
+
 def _has_openssl():
     return shutil.which("openssl") is not None and AGENT_PATH.exists()
 

@@ -416,6 +416,9 @@ jobs:
           NGINX_CONF_DIR: ${{ runner.temp }}/conf.d
           NGINX_SSL_DIR: ${{ runner.temp }}/ssl
           ACME_WEBROOT_DIR: ${{ runner.temp }}/acme
+          # Renders the multi-node parts too: the peer listener and the
+          # challenge forwarding to node A.
+          NODE_PRIMARY_ADDRESS: 10.10.0.11
         run: |
           mkdir -p "$NGINX_CONF_DIR" "$NGINX_SSL_DIR" "$ACME_WEBROOT_DIR"
           python management/manage.py migrate --noinput

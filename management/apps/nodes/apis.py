@@ -11,6 +11,7 @@ POST   /api/v1/nodes/<id>/rotate-secret/  new secret; answers it, once
 """
 import logging
 
+from django.conf import settings
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -40,6 +41,17 @@ def _get(node_id: int) -> GatewayNode | None:
     return GatewayNode.objects.filter(pk=node_id).first()
 
 
+def _peers_changed(request) -> None:
+    """
+    A's peer listener allows registered node addresses only, so adding,
+    readdressing or removing a node changes the config A serves.
+    """
+    if settings.NODE_PRIMARY_ADDRESS:
+        from apps.gateway.tasks import request_config_deploy
+
+        request_config_deploy(user_id=getattr(request.user, "id", None))
+
+
 _NOT_FOUND = Response({"error": "No such node."}, status=status.HTTP_404_NOT_FOUND)
 
 
@@ -62,6 +74,7 @@ class NodeApi(APIView):
                             status=status.HTTP_400_BAD_REQUEST)
         node, secret = services.node_create(**serializer.validated_data)
         logger.info("%s registered gateway node %s", request.user, node.name)
+        _peers_changed(request)
         return Response(_out(node, secret=secret), status=status.HTTP_201_CREATED)
 
 
@@ -74,9 +87,15 @@ class NodeDetailApi(APIView):
             return _NOT_FOUND
         serializer = NodeInputSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        readdressed = (
+            "address" in serializer.validated_data
+            and serializer.validated_data["address"] != node.address
+        )
         for field, value in serializer.validated_data.items():
             setattr(node, field, value)
         node.save()
+        if readdressed:
+            _peers_changed(request)
         return Response(_out(node))
 
     def delete(self, request, node_id: int):
@@ -86,6 +105,7 @@ class NodeDetailApi(APIView):
         name = node.name
         node.delete()
         logger.info("%s removed gateway node %s", request.user, name)
+        _peers_changed(request)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

@@ -1,0 +1,31 @@
+{# ---------------------------------------------------------------------------
+   ACME challenges with more than one node.
+
+   certbot runs on node A and writes its token into A's webroot. Whichever node
+   holds the public address answers the CA, so a node without the file asks A's
+   peer listener (03-peers.conf), which answers from A's webroot and never
+   forwards again. On A itself a miss costs one local hop.
+
+   `fallback` names a location to try when A has no file either (or is down):
+   the backend, for a domain whose backend manages its own certificates.
+   --------------------------------------------------------------------------- #}
+{% macro try_target(peer, fallback="") -%}
+{% if peer %}@acme_peer{% elif fallback %}{{ fallback }}{% else %}=404{% endif %}
+{%- endmacro %}
+
+{% macro peer_location(peer, fallback="") %}
+{% if peer %}
+
+    location @acme_peer {
+        proxy_pass http://{{ peer.origin }};
+        proxy_set_header Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout    5s;
+        access_log off;
+{% if fallback %}
+        proxy_intercept_errors on;
+        error_page 404 502 503 504 = {{ fallback }};
+{% endif %}
+    }
+{% endif %}
+{% endmacro %}

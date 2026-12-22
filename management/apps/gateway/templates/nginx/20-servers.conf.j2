@@ -7,6 +7,7 @@
    what removes the usual bootstrap problem: by the time anyone asks for a
    certificate, the challenge is already answerable.
    --------------------------------------------------------------------------- #}
+{% import "_acme_peer.j2" as acme %}
 {% macro proxy_headers(rule) %}
         proxy_http_version 1.1;
 {% if rule.proxy_buffering %}
@@ -238,13 +239,14 @@ server {
         # Our own token wins when there is one; anything else goes to the
         # backend. Both this gateway and a backend managing its own
         # certificates can then complete a challenge, because neither takes
-        # the path away from the other.
-        try_files $uri @acme_backend;
+        # the path away from the other. With other nodes, A's webroot is
+        # asked before the backend.
+        try_files $uri {{ acme.try_target(peer, "@acme_backend") }};
 {% else %}
-        try_files $uri =404;
+        try_files $uri {{ acme.try_target(peer) }};
 {% endif %}
     }
-{% if domain.acme_challenge_passthrough %}
+{{ acme.peer_location(peer, "@acme_backend" if domain.acme_challenge_passthrough else "") }}{% if domain.acme_challenge_passthrough %}
 
     location @acme_backend {
         proxy_pass {{ domain.acme_scheme }}://{{ domain.acme_upstream }};

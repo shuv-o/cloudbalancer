@@ -6,6 +6,10 @@
 # it where this Nginx reads it and asks the reload watcher to test and reload.
 # If A is down, this node keeps serving the last configuration it was given.
 #
+# The panel: this node serves its files itself and sends its API to A. The
+# generated config proxies the API to `django:8000`, exactly as on A; here
+# that name is the relay below, which forwards to A's peer listener.
+#
 # Run from this directory, on the node:
 #     docker compose --env-file .env up -d --build
 # provision-node.sh writes the .env and the agent's TLS certificate.
@@ -51,8 +55,11 @@ services:
       - letsencrypt:/etc/letsencrypt:ro
       - ssl_certs:/etc/nginx/ssl:ro
       - client_ca:/etc/nginx/client-ca:ro
+      - panel_dist:/usr/share/nginx/panel:ro
       - nginx_logs:/var/log/nginx
       - nginx_control:/var/run/cloudbalancer
+    depends_on:
+      panel-relay: {condition: service_started}
     environment:
       CLOUDBALANCER_LOG_ROTATE_BYTES: ${NGINX_LOG_ROTATE_BYTES:-67108864}
       CLOUDBALANCER_LOG_KEEP: ${NGINX_LOG_KEEP:-14}
@@ -75,6 +82,62 @@ services:
       net.core.somaxconn: 8192
       net.ipv4.tcp_synack_retries: 2
       net.ipv4.tcp_fin_timeout: 15
+
+  # The panel's API, relayed to node A. A TCP relay rather than an HTTP proxy
+  # so nothing is rewritten on the way: X-Forwarded-For and the client
+  # certificate header arrive at A as this node's Nginx set them, and A's peer
+  # listener trusts them only because this node's address is on its list.
+  #
+  # Same image as nginx above, so nothing extra is pulled. The command is not
+  # `nginx`, so the image's entrypoint scripts (the reload watcher) do not run.
+  panel-relay:
+    image: ${REGISTRY:-ghcr.io/shuv-o}/cloudbalancer-nginx:${IMAGE_TAG:-local}
+    container_name: cloudbalancer-panel-relay
+    logging: *logging
+    user: "101:101"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PRIMARY: "${NODE_PRIMARY_ADDRESS:?set NODE_PRIMARY_ADDRESS to node A's private address}"
+      PEER_PORT: "${NODE_PEER_PORT:-8082}"
+    command:
+      - sh
+      - -c
+      - |
+        cat > /tmp/relay.conf <<EOF
+        worker_processes 1;
+        pid /tmp/relay.pid;
+        error_log stderr warn;
+        events { worker_connections 512; }
+        stream {
+            server {
+                listen 8000;
+                proxy_pass $${PRIMARY}:$${PEER_PORT};
+                proxy_connect_timeout 3s;
+            }
+        }
+        EOF
+        exec nginx -e stderr -c /tmp/relay.conf -g 'daemon off;'
+    networks:
+      default:
+        aliases: [django]
+    restart: unless-stopped
+
+  # Copies the panel's files into a volume and exits, as on node A. Hashed
+  # asset names mean an upgrade only adds files; index.html is replaced.
+  panel:
+    image: ${REGISTRY:-ghcr.io/shuv-o}/cloudbalancer-panel:${IMAGE_TAG:-local}
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+    container_name: cloudbalancer-panel-build
+    logging: *logging
+    volumes:
+      - panel_dist:/out
+    command: ["sh", "-c", "cp -r /app/dist/. /out/ && echo 'Control panel copied.'"]
 
   agent:
     image: ${REGISTRY:-ghcr.io/shuv-o}/cloudbalancer-agent:${IMAGE_TAG:-local}
@@ -113,4 +176,5 @@ volumes:
   letsencrypt:
   ssl_certs:
   client_ca:
+  panel_dist:
   agent_state:

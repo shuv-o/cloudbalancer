@@ -119,6 +119,11 @@ services:
       # and does not belong on a public interface. Change PANEL_BIND to expose
       # it on a LAN address.
       - "${PANEL_BIND:-127.0.0.1}:8081:8081"
+      # The peer listener (03-peers.conf) other gateway nodes reach A on: ACME
+      # challenges, and the panel's API. Set PEER_BIND to A's private address
+      # once nodes exist, and firewall it to them. Loopback otherwise, where
+      # nothing listens because NODE_PRIMARY_ADDRESS is empty.
+      - "${PEER_BIND:-127.0.0.1}:8082:8082"
     volumes:
       - ./gateway/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./gateway/nginx/conf.d:/etc/nginx/conf.d

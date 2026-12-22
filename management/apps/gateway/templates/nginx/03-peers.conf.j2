@@ -1,0 +1,65 @@
+{# ---------------------------------------------------------------------------
+   The listener other gateway nodes use to reach node A.
+
+   Rendered only when NODE_PRIMARY_ADDRESS is set. The same file is pushed to
+   every node, but only A publishes the port (PEER_BIND in docker-compose.yml),
+   so on B and C it exists and is never reached.
+
+   Two jobs:
+     * ACME: answer a challenge from A's webroot, and nothing else. It never
+       forwards, which is what stops a miss from looping between nodes.
+     * Panel: B and C serve the panel's files themselves, and send its API
+       here (their `django` name is a relay to this port; see
+       deploy/node/docker-compose.yml).
+
+   The API pass-through keeps X-Forwarded-For and the client-certificate
+   header exactly as the calling node set them. That is only safe because the
+   caller is a node: the allow list below, plus the firewall provision-node.sh
+   writes, is what makes it so.
+   --------------------------------------------------------------------------- #}
+{% if peer %}
+# ===========================================================================
+# Peer listener -- other gateway nodes reach node A here
+# ===========================================================================
+server {
+    listen {{ peer.port }};
+    server_name _;
+    include /etc/nginx/snippets/cloudbalancer-errors.conf;
+    access_log /var/log/nginx/peers.access.log main buffer=32k flush=5s;
+
+{% for address in peer.allow %}
+    allow {{ address }};
+{% endfor %}
+    # A's own Nginx reaches this through Docker's port mapping, so on A the
+    # caller is the bridge rather than the private address.
+    allow 127.0.0.1;
+    allow 172.16.0.0/12;
+    deny  all;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{ acme_webroot }};
+        default_type "text/plain";
+        try_files $uri =404;
+    }
+
+    location ~ ^/(api|admin|static)/ {
+        proxy_pass http://$management_api;
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;
+
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @management_api_down;
+    }
+
+    location @management_api_down {
+        default_type application/json;
+        return 503 '{"error":"The management API on node A is not responding."}';
+    }
+
+    location / {
+        return 404;
+    }
+}
+{% else %}
+# Single node: no peer listener. Set NODE_PRIMARY_ADDRESS to add one.
+{% endif %}

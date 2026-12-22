@@ -232,8 +232,31 @@ git clone https://github.com/shuv-o/cloudbalancer.git /opt/cloudbalancer
 cd /opt/cloudbalancer
 sudo ./deploy/provision-ubuntu.sh
 sudo ./deploy/node/provision-node.sh --private-ip 10.10.0.12 \
-     --peers 10.10.0.11,10.10.0.13
+     --primary 10.10.0.11 --peers 10.10.0.11,10.10.0.13
 ```
+
+`--primary` is node A's private address. Once, on node A, when adding the
+first node: open A's peer listener on its private address. Nodes send it the
+ACME challenges they have no file for (certbot runs on A only), and the
+panel's API (they serve the panel's files themselves).
+
+```sh
+# node A, /opt/cloudbalancer/.env
+NODE_PRIMARY_ADDRESS=10.10.0.11
+PEER_BIND=10.10.0.11
+
+# node A: the other nodes only. Never open 8082 more widely: the listener
+# trusts the X-Forwarded-For its callers send.
+sudo ufw allow proto tcp from 10.10.0.12 to 10.10.0.11 port 8082
+sudo ufw allow proto tcp from 10.10.0.13 to 10.10.0.11 port 8082
+
+docker compose up -d nginx django celery celery-beat
+```
+
+The next deploy renders `03-peers.conf` (A's listener, allowing registered
+node addresses only) and the forwarding in every domain's challenge location.
+Registering, readdressing or removing a node redeploys, so the allow list
+follows the node list.
 
 It prints a name, address, port and certificate fingerprint. In the panel,
 **Nodes → Register a node**, enter them. The panel shows a secret **once**:
@@ -254,8 +277,10 @@ and refuses any request not signed with the node's secret or older than a
 minute. It can write files only under the config and certificate directories
 and can ask Nginx for exactly two things, a test and a reload.
 
-Until failover and the panel proxy are in place, a node serves sites only:
-the control panel and certificate issuance still need node A.
+With `NODE_PRIMARY_ADDRESS` set, a node also answers ACME challenges and
+serves the panel (its API on A). Both still need A to be up: if A is down,
+sites keep serving from the last pushed config, but certificates cannot be
+issued and settings cannot be changed until it is back.
 
 ### A node is "behind" or "unreachable"
 
@@ -268,6 +293,14 @@ the control panel and certificate issuance still need node A.
 - **"does not match the pinned"**: the node's certificate changed
   (`deploy/node/tls` was deleted, or it is a different machine). Re-register
   it with the new fingerprint.
+- **Challenges fail when .144 is on B**: from B,
+  `curl -H 'Host: <domain>' http://10.10.0.11:8082/.well-known/acme-challenge/x`
+  should be a 404 from A. A 403 means B's address is not registered (or B's
+  traffic leaves from another address); no answer means `PEER_BIND` or A's
+  firewall.
+- **Panel says "management API on node A is not responding"** on B: A's
+  Django is down. **502/503 without that text**: the relay
+  (`docker compose logs panel-relay` on B) cannot reach A's port 8082.
 - **refused**: open the deploy in **Deploys**; each node's `nginx -t` output is
   shown. A file the configuration needs that exists on A but not in the
   bundle is the usual cause — anything outside `/etc/letsencrypt`,

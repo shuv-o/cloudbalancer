@@ -28,6 +28,7 @@
     add_header Cross-Origin-Opener-Policy "same-origin" always;
     add_header Permissions-Policy         "accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()" always;
 {% endmacro %}
+{% import "_acme_peer.j2" as acme %}
 {% if panel.is_published %}
 # ===========================================================================
 # Control panel — {{ panel.domain }}
@@ -49,9 +50,9 @@ server {
         root {{ acme_webroot }};
         default_type "text/plain";
         access_log off;
-        try_files $uri =404;
+        try_files $uri {{ acme.try_target(peer) }};
     }
-
+{{ acme.peer_location(peer) }}
     location / {
         return 301 https://$host$request_uri;
     }

@@ -5,7 +5,10 @@
 #
 #   sudo ./deploy/provision-ubuntu.sh            # Docker, firewall, users
 #   sudo ./deploy/node/provision-node.sh --private-ip 10.10.0.12 \
-#        --peers 10.10.0.11,10.10.0.13
+#        --primary 10.10.0.11 --peers 10.10.0.11,10.10.0.13
+
+# --primary is node A's private address: the panel's API and ACME challenges
+# this node cannot answer go there.
 #
 # It creates the agent's TLS certificate, writes deploy/node/.env, opens the
 # agent port to the other nodes only, and prints the fingerprint to paste into
@@ -17,33 +20,39 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HERE/../.." && pwd)"
 AGENT_PORT="${AGENT_PORT:-8443}"
 PRIVATE_IP=""
+PRIMARY=""
 PEERS=""
 
 usage() {
-    echo "usage: $0 --private-ip ADDRESS --peers ADDRESS[,ADDRESS...]" >&2
+    echo "usage: $0 --private-ip ADDRESS --primary ADDRESS --peers ADDRESS[,ADDRESS...]" >&2
     exit 2
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --private-ip) PRIVATE_IP="${2:-}"; shift 2 ;;
+        --primary) PRIMARY="${2:-}"; shift 2 ;;
         --peers) PEERS="${2:-}"; shift 2 ;;
         *) usage ;;
     esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "Run this as root." >&2; exit 1; }
-[[ -n "$PRIVATE_IP" && -n "$PEERS" ]] || usage
+[[ -n "$PRIVATE_IP" && -n "$PRIMARY" && -n "$PEERS" ]] || usage
 command -v docker >/dev/null || { echo "Docker is missing; run deploy/provision-ubuntu.sh first." >&2; exit 1; }
 
 log() { printf '\n\033[36m==>\033[0m %s\n' "$*"; }
 
 # The agent receives private keys. It must listen on an address that is both
 # private and actually on this machine, or it is either exposed or unreachable.
-python3 - "$PRIVATE_IP" <<'PY'
+python3 - "$PRIVATE_IP" "$PRIMARY" <<'PY'
 import ipaddress, sys
 if not ipaddress.ip_address(sys.argv[1]).is_private:
     sys.exit(f"{sys.argv[1]} is not a private address; the agent must not listen publicly")
+if not ipaddress.ip_address(sys.argv[2]).is_private:
+    sys.exit(f"--primary {sys.argv[2]} is not a private address; use node A's private NIC")
+if sys.argv[1] == sys.argv[2]:
+    sys.exit("--primary is this node's own address; it must be node A's")
 PY
 if ! ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx "$PRIVATE_IP"; then
     echo "$PRIVATE_IP is not configured on any interface of this machine." >&2
@@ -73,13 +82,19 @@ log "Environment"
 ENV_FILE="$HERE/.env"
 if [[ ! -f "$ENV_FILE" ]]; then
     sed -e "s/^NODE_PRIVATE_IP=.*/NODE_PRIVATE_IP=$PRIVATE_IP/" \
+        -e "s/^NODE_PRIMARY_ADDRESS=.*/NODE_PRIMARY_ADDRESS=$PRIMARY/" \
         -e "s/^AGENT_PORT=.*/AGENT_PORT=$AGENT_PORT/" \
         "$HERE/.env.example" > "$ENV_FILE"
     chmod 600 "$ENV_FILE"
     echo "Wrote $ENV_FILE"
 else
     sed -i -e "s/^NODE_PRIVATE_IP=.*/NODE_PRIVATE_IP=$PRIVATE_IP/" "$ENV_FILE"
-    echo "Updated NODE_PRIVATE_IP in the existing $ENV_FILE"
+    if grep -q '^NODE_PRIMARY_ADDRESS=' "$ENV_FILE"; then
+        sed -i -e "s/^NODE_PRIMARY_ADDRESS=.*/NODE_PRIMARY_ADDRESS=$PRIMARY/" "$ENV_FILE"
+    else
+        echo "NODE_PRIMARY_ADDRESS=$PRIMARY" >> "$ENV_FILE"
+    fi
+    echo "Updated NODE_PRIVATE_IP and NODE_PRIMARY_ADDRESS in the existing $ENV_FILE"
 fi
 
 log "Firewall"
@@ -107,6 +122,10 @@ $(printf '\033[32m')Node prepared.$(printf '\033[0m') Register it in the panel (
     Address:      $PRIVATE_IP
     Port:         $AGENT_PORT
     Fingerprint:  $FINGERPRINT
+
+On node A, if not done yet: set NODE_PRIMARY_ADDRESS=$PRIMARY and
+PEER_BIND=$PRIMARY in A's .env, allow TCP 8082 on $PRIMARY from this node,
+and restart nginx and django there (DEPLOY.md, "Adding a gateway node").
 
 The panel shows a secret once. Put it in $ENV_FILE as AGENT_SECRET=..., then:
 

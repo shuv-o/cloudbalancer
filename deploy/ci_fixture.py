@@ -27,6 +27,7 @@ from django.core.management import call_command  # noqa: E402
 from apps.backends.services import backend_create, instance_add  # noqa: E402
 from apps.certificates.services import certificate_generate_self_signed  # noqa: E402
 from apps.domains.services import domain_create  # noqa: E402
+from apps.nodes.services import node_create  # noqa: E402
 from apps.routing.services import header_route_create, rule_create  # noqa: E402
 from apps.security.services import address_block, policy_update  # noqa: E402
 from apps.security.models import PanelAccessPolicy  # noqa: E402
@@ -112,6 +113,18 @@ def build() -> None:
     )
 
     address_block(cidr="192.0.2.0/24", reason="abuse", note="ci fixture")
+
+    # A backend that manages its own certificates: challenges go to node A's
+    # peer listener first, then to the backend.
+    own = domain_create(name="own-certs.example.com")
+    rule_create(domain_id=own.id, backend_id=static.id, match_value="/")
+    own.acme_challenge_passthrough = True
+    own.save()
+
+    # Another gateway node, so 03-peers.conf and the forwarding locations
+    # render (CI sets NODE_PRIMARY_ADDRESS for this step).
+    node_create(name="gateway-b", address="10.10.0.12", port=8443,
+                tls_fingerprint="ab" * 32)
 
 
 if __name__ == "__main__":
